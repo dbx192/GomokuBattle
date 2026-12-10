@@ -33,6 +33,7 @@ logger = logging.getLogger(__name__)
 _ENGINE_HEALTH_TTL_SECONDS = 30
 _ENGINE_PROBE_TIMEOUT_SECONDS = 10
 _engine_health_cache: dict[str, tuple[float, str, bool]] = {}
+_AI_CONCURRENCY = threading.BoundedSemaphore(1)
 
 
 def _engine_env() -> dict[str, str]:
@@ -344,7 +345,7 @@ def choose_chess(state: dict, difficulty: str) -> dict:
     if not path:
         raise AIEngineError("Stockfish 未部署，请配置 STOCKFISH_PATH")
     profile = difficulty_profile(difficulty)
-    output = _run([path], ["uci", "isready", "ucinewgame", "isready", f"position fen {state['fen']}", f"go movetime {profile['move_time_ms']}"], profile["move_time_ms"] / 1000 + 5, cwd=str(Path(path).parent))
+    output = _run([path], ["uci", "setoption name Threads value 1", "setoption name Hash value 16", "isready", "ucinewgame", "isready", f"position fen {state['fen']}", f"go movetime {profile['move_time_ms']}"], profile["move_time_ms"] / 1000 + 5, cwd=str(Path(path).parent))
     return {"uci": _bestmove(output)}
 
 
@@ -438,6 +439,12 @@ def choose_gomoku(state: dict, difficulty: str) -> dict:
 def choose_move(game_code: str, state: dict, difficulty: str) -> dict:
     selectors = {"gomoku": choose_gomoku, "go": choose_go, "xiangqi": choose_xiangqi, "chess": choose_chess}
     try:
-        return selectors[game_code](state, difficulty)
+        acquired = _AI_CONCURRENCY.acquire(timeout=5)
+        if not acquired:
+            raise AIEngineError("AI 引擎当前繁忙，请稍后重试")
+        try:
+            return selectors[game_code](state, difficulty)
+        finally:
+            _AI_CONCURRENCY.release()
     except KeyError as exc:
         raise AIEngineError("不支持的 AI 棋种") from exc
