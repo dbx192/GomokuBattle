@@ -31,7 +31,8 @@ ENGINE_ENV = {"gomoku": "RAPFI_PATH", "go": "KATAGO_PATH", "xiangqi": "PIKAFISH_
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 logger = logging.getLogger(__name__)
 _ENGINE_HEALTH_TTL_SECONDS = 30
-_engine_health_cache: dict[str, tuple[float, bool]] = {}
+_ENGINE_PROBE_TIMEOUT_SECONDS = 10
+_engine_health_cache: dict[str, tuple[float, str, bool]] = {}
 
 
 def _engine_env() -> dict[str, str]:
@@ -67,21 +68,21 @@ def _engine_starts(game_code: str, path: str) -> bool:
     """
     cached = _engine_health_cache.get(game_code)
     now = time.monotonic()
-    if cached and now - cached[0] < _ENGINE_HEALTH_TTL_SECONDS:
-        return cached[1]
+    if cached and cached[1] == path and now - cached[0] < _ENGINE_HEALTH_TTL_SECONDS:
+        return cached[2]
     try:
         if game_code in {"chess", "xiangqi"}:
-            probe = subprocess.run([path], input="uci\nquit\n", text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=3, cwd=str(Path(path).parent), env=_engine_env())
+            probe = subprocess.run([path], input="uci\nquit\n", text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=_ENGINE_PROBE_TIMEOUT_SECONDS, cwd=str(Path(path).parent), env=_engine_env())
             healthy = probe.returncode == 0 and "uciok" in probe.stdout
         elif game_code == "go":
-            probe = subprocess.run([path, "version"], text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=3, cwd=str(Path(path).parent), env=_engine_env())
+            probe = subprocess.run([path, "version"], text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=_ENGINE_PROBE_TIMEOUT_SECONDS, cwd=str(Path(path).parent), env=_engine_env())
             healthy = probe.returncode == 0
         else:
-            probe = subprocess.run([path], input="START 15\nEND\n", text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=3, cwd=str(Path(path).parent), env=_engine_env())
+            probe = subprocess.run([path], input="START 15\nEND\n", text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=_ENGINE_PROBE_TIMEOUT_SECONDS, cwd=str(Path(path).parent), env=_engine_env())
             healthy = probe.returncode == 0 and "OK" in probe.stdout
     except (OSError, subprocess.SubprocessError):
         healthy = False
-    _engine_health_cache[game_code] = (now, healthy)
+    _engine_health_cache[game_code] = (now, path, healthy)
     return healthy
 
 
